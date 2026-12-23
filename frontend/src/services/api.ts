@@ -88,7 +88,10 @@ export interface GraphExpansionInfo {
   timing_ms?: Record<string, number> | null;
   merge_strategy?: string | null;
   chunk_sources?: Record<string, string> | null;
+  seed_mode?: 'vector' | 'entity' | 'both' | null;
 }
+
+export type GraphSeedMode = 'vector' | 'entity' | 'both';
 
 export interface RetrievePreviewRequest {
   query: string;
@@ -102,6 +105,7 @@ export interface RetrievePreviewRequest {
   use_query_intent?: boolean;
   /** When true and server GRAPH_ENABLED, expand vector hits via Neo4j (requires project_name). */
   use_graph_augmentation?: boolean;
+  graph_seed_mode?: GraphSeedMode;
 }
 
 export interface SimilarProjectPreview {
@@ -154,6 +158,7 @@ export interface QueryStreamRequest {
   use_query_intent?: boolean;
   /** When true and server GRAPH_ENABLED, expand vector hits via Neo4j (requires project_name). */
   use_graph_augmentation?: boolean;
+  graph_seed_mode?: GraphSeedMode;
 }
 
 export interface ProjectMetadata {
@@ -383,6 +388,7 @@ export async function streamQuery(
       force_project: body.force_project,
       use_query_intent: body.use_query_intent ?? false,
       use_graph_augmentation: body.use_graph_augmentation ?? false,
+      graph_seed_mode: body.graph_seed_mode ?? 'both',
     }),
   });
 

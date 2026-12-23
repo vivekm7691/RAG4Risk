@@ -14,6 +14,13 @@ def test_is_ollama_timeout():
     assert not query_routes._is_ollama_timeout(RuntimeError("other error"))
 
 
+def test_graph_seed_mode_default_both():
+    req = QueryRequest(query="q", project_name="p")
+    assert req.graph_seed_mode == "both"
+    req2 = QueryRequest(query="q", project_name="p", graph_seed_mode="entity")
+    assert req2.graph_seed_mode == "entity"
+
+
 @pytest.mark.asyncio
 async def test_query_documents_returns_504_on_llm_timeout():
     request = QueryRequest(query="What is UAT?", project_name="P1", top_k=5)

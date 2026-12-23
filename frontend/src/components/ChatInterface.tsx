@@ -8,6 +8,7 @@ import {
   streamQuery,
   type ContextWeighting,
   type ForceProjectSelection,
+  type GraphSeedMode,
   type PreviewChunk,
   type ProjectMetadata,
   type RetrievalPreviewResponse,
@@ -42,6 +43,7 @@ export function ChatInterface() {
   const [useQueryIntent, setUseQueryIntent] = useState(false);
   /** Phase 4: send use_graph_augmentation when a project is selected (server needs GRAPH_ENABLED). */
   const [useGraphAugmentation, setUseGraphAugmentation] = useState(false);
+  const [graphSeedMode, setGraphSeedMode] = useState<GraphSeedMode>('both');
   const [currentWeight, setCurrentWeight] = useState(0.7);
   const [pastWeight, setPastWeight] = useState(0.3);
   const [forceSelect, setForceSelect] = useState('');
@@ -145,6 +147,7 @@ export function ChatInterface() {
         force_project: forceProject,
         use_query_intent: intentActive,
         use_graph_augmentation: graphActive,
+        graph_seed_mode: graphActive ? graphSeedMode : undefined,
       });
       setPreview(data);
       setExcludedChunkIds(new Set());
@@ -160,7 +163,7 @@ export function ChatInterface() {
     } finally {
       setLoadingPreview(false);
     }
-  }, [projectName, queryText, topK, contextWeighting, forceProject, intentActive, graphActive]);
+  }, [projectName, queryText, topK, contextWeighting, forceProject, intentActive, graphActive, graphSeedMode]);
 
   const executeStream = useCallback(
     async (excludeIds: string[]) => {
@@ -191,6 +194,7 @@ export function ChatInterface() {
           force_project: includePastProjects ? forceProject : undefined,
           use_query_intent: intentActive,
           use_graph_augmentation: graphActive,
+          graph_seed_mode: graphActive ? graphSeedMode : undefined,
         },
         {
           onSources: (sources, similarProjects) => {
@@ -265,6 +269,7 @@ export function ChatInterface() {
       ollamaModel,
       intentActive,
       graphActive,
+      graphSeedMode,
     ]
   );
 
@@ -419,9 +424,28 @@ export function ChatInterface() {
           </label>
         </div>
         <p className="chat-field-hint" style={{ fontSize: '0.75rem', marginTop: -4, marginBottom: 8 }}>
-          When <code>GRAPH_ENABLED</code> is set on the API, expands vector hits via the knowledge graph.
+          When <code>GRAPH_ENABLED</code> is set on the API, expands retrieval via the knowledge graph.
           Requires a project above. Preview shows added chunks and graph paths.
         </p>
+        {useGraphAugmentation && (
+          <div className="chat-field" style={{ marginTop: -4, marginBottom: 8 }}>
+            <span>Graph seed source</span>
+            <select
+              value={graphSeedMode}
+              onChange={(e) => setGraphSeedMode(e.target.value as GraphSeedMode)}
+              aria-label="Graph seed source"
+              disabled={!projectName.trim()}
+            >
+              <option value="both">Both (entity tokens first, then vector hits)</option>
+              <option value="entity">Entity tokens from the question</option>
+              <option value="vector">Vector search hits only</option>
+            </select>
+            <span style={{ fontSize: '0.75rem', fontWeight: 400 }}>
+              Entity tokens match graph labels/ids even when vector search misses the wording.
+              Vector seeds expand only from Qdrant hits.
+            </span>
+          </div>
+        )}
 
         <div className="chat-field">
           <span>Ollama model (LLM)</span>
@@ -564,6 +588,9 @@ export function ChatInterface() {
               <p style={{ fontSize: '0.85rem', marginTop: 0 }}>
                 Vector chunks: {preview.graph_expansion.vector_chunk_count ?? '—'} · Graph-added:{' '}
                 {preview.graph_expansion.graph_added_count ?? preview.graph_expansion.added_chunk_ids.length}
+                {preview.graph_expansion.seed_mode ? (
+                  <> · Seed: {preview.graph_expansion.seed_mode}</>
+                ) : null}
                 {preview.graph_expansion.degraded ? (
                   <span style={{ color: '#b45309' }}>
                     {' '}

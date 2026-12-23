@@ -59,6 +59,53 @@ async def test_disabled_graph_store_noops():
     assert nb.chunk_ids == []
     ts = await store.text_search_seed("risk", limit=5, project_name="P")
     assert ts.node_ids == []
+    found = await store.find_seed_nodes(
+        project_name="P",
+        lucene_query="",
+        label_terms=["billing"],
+        contract_ids=[],
+        id_suffixes=[],
+        limit=5,
+    )
+    assert found.node_ids == []
+
+
+class _EmptyAsyncRecords:
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        raise StopAsyncIteration
+
+
+@pytest.mark.asyncio
+async def test_find_seed_nodes_avoids_driver_query_kwarg():
+    """Neo4j Session.run(query, ...) cannot take query= as a Cypher parameter name."""
+    store = Neo4jGraphStore("bolt://localhost:7687", "neo4j", "pass")
+    mock_session = AsyncMock()
+    mock_session.run = AsyncMock(return_value=_EmptyAsyncRecords())
+    mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session.__aexit__ = AsyncMock(return_value=None)
+    mock_driver = MagicMock()
+    mock_driver.session.return_value = mock_session
+    store._driver = mock_driver
+
+    await store.find_seed_nodes(
+        project_name="P",
+        lucene_query="D-12",
+        label_terms=["core"],
+        contract_ids=["D-12"],
+        id_suffixes=["12"],
+        limit=10,
+    )
+
+    assert mock_session.run.await_count >= 2
+    for call in mock_session.run.await_args_list:
+        assert "query" not in call.kwargs
+        cypher = call.args[0]
+        if "fulltext.queryNodes" in cypher:
+            assert "$lucene_query" in cypher
+            assert call.kwargs["lucene_query"] == "D-12"
 
 
 @pytest.mark.asyncio

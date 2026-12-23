@@ -111,6 +111,11 @@ class Settings(BaseSettings):
         "IMPLEMENTS,ADDRESSES,TRACES_TO,SAME_AS,DESCRIBES_CURRENT_STATE_OF,GAPS"
     )
     GRAPH_CROSS_LINK_MAX_EDGES_PER_SOURCE: int = 5
+    # Phase 5.3: path-aware RRF (applies when GRAPH_MERGE_STRATEGY=rrf)
+    GRAPH_RRF_STRUCTURAL_WEIGHT: float = 0.25
+    GRAPH_RRF_SEMANTIC_WEIGHT: float = 1.0
+    # When true, never add structure-only graph extras to the budget
+    GRAPH_RRF_DROP_STRUCTURAL_ONLY: bool = False
 
     class Config:
         env_file = ".env"

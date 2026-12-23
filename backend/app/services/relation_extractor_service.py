@@ -21,6 +21,14 @@ from app.models.graph import (
     ExtractedNode,
     NodeType,
     RelationExtractionResult,
+    extract_contract_ids,
+    extract_numbered_table_rows,
+    is_noise_label,
+    is_table_reference_label,
+    label_with_contract_id,
+    match_table_contract_id,
+    normalize_contract_id_value,
+    prefer_contract_id_for_type,
     validate_edge_endpoints,
 )
 from app.services.query_intent_service import extract_json_object, resolve_intent_ollama_base_url
@@ -88,7 +96,17 @@ def build_extraction_system_prompt(document_type: str) -> str:
 Solution-document rules:
 - For as-is / current-state architecture, emit SystemComponent nodes and DESCRIBES_CURRENT_STATE_OF from Activity or Requirement.
 - For explicit scope mismatches, emit GAPS from Risk to a Deliverable or Requirement mentioned in the same chunk.
+- When the solution references a SOW deliverable/milestone by number (e.g. "Deliverable 12", "D-12"), set properties.contract_id to "D-12" (or "M-N") and include that id in the label.
 - Do NOT invent SOW deliverable graph IDs; use local node_ids only. Cross-document IMPLEMENTS/TRACES_TO are resolved later.
+"""
+    contract_hint = """
+Contract IDs and noise:
+- Numbered deliverable/milestone tables (columns like "#", "Deliverable Name"): use the # value as the contract id. Example: row 12 "CSG Core Product deployment" → properties.contract_id "D-12" and label "D-12 CSG Core Product deployment". Same for milestones with "M-N".
+- Also accept explicit forms "D-12", "Deliverable 12", "M-3", "Milestone 3".
+- Do NOT invent contract IDs that are not in the chunk (no guessing beyond the table # / explicit mention).
+- Do NOT emit Role nodes for RACI words alone (Responsible, Accountable, Consulted, Informed).
+- Do NOT emit generic nodes whose label is only "Deliverable", "Deliverables", "Milestone", or "Role".
+- Prefer Organization for company/customer names (e.g. T-Mobile); Role is for named job/function titles.
 """
     return f"""You extract knowledge-graph entities and relationships from a single document chunk.
 
@@ -105,9 +123,9 @@ Rules:
 - For edges from the project use source_id "{PROJECT_SOURCE_ID}".
 - Include confidence 0.0-1.0 per node and edge; omit uncertain items (confidence < 0.75).
 - Assumption nodes must set properties.is_explicit true/false.
-{solution_hint}
+{contract_hint}{solution_hint}
 JSON shape:
-{{"nodes": [{{"node_id": "n1", "node_type": "Requirement", "label": "short label", "properties": {{}}, "confidence": 0.9}}],
+{{"nodes": [{{"node_id": "n1", "node_type": "Deliverable", "label": "D-12 Instructor-led training", "properties": {{"contract_id": "D-12"}}, "confidence": 0.9}}],
   "edges": [{{"edge_type": "EXTRACTED_FROM", "source_id": "n1", "target_id": "{CHUNK_SOURCE_ID}", "evidence_text": "quote", "confidence": 0.85}}]}}
 """
 
@@ -117,6 +135,146 @@ def build_extraction_user_message(chunk_text: str) -> str:
     if len(text) > 6000:
         text = text[:6000] + "\n...[truncated]"
     return f'Extract entities and relationships from this chunk:\n"""\n{text}\n"""'
+
+
+_CONTRACT_NODE_TYPES = frozenset(
+    {
+        NodeType.DELIVERABLE,
+        NodeType.MILESTONE,
+        NodeType.ACTIVITY,
+        NodeType.REQUIREMENT,
+    }
+)
+# Solution/activity nodes: only keep ids explicitly cited as D-N / "Deliverable N"
+_EXPLICIT_CITATION_TYPES = frozenset({NodeType.ACTIVITY, NodeType.REQUIREMENT})
+
+
+def enrich_contract_ids_on_nodes(
+    result: RelationExtractionResult,
+    chunk_text: str = "",
+) -> RelationExtractionResult:
+    """
+    Persist/normalize properties.contract_id and prefix labels when IDs are found.
+
+    Deliverable/Milestone: label, evidence, numbered table **name** column.
+    Activity/Requirement: only explicit D-N / "Deliverable N" in label or evidence
+    (never ambient table row numbers or bare numeric properties).
+    """
+    evidence_by_node: Dict[str, str] = {}
+    for edge in result.edges:
+        if edge.evidence_text:
+            evidence_by_node.setdefault(edge.source_id, "")
+            evidence_by_node[edge.source_id] += " " + edge.evidence_text
+            evidence_by_node.setdefault(edge.target_id, "")
+            evidence_by_node[edge.target_id] += " " + edge.evidence_text
+
+    deliv_table = extract_numbered_table_rows(chunk_text, prefix="D")
+    mls_table = extract_numbered_table_rows(chunk_text, prefix="M")
+    # Explicit prose ids only (D-12 / Deliverable 12) — not inferred from table lines alone
+    chunk_explicit_ids = extract_contract_ids(chunk_text)
+
+    enriched: List[ExtractedNode] = []
+    for node in result.nodes:
+        props = dict(node.properties or {})
+        label = node.label
+        if is_table_reference_label(label) and node.node_type == NodeType.DELIVERABLE:
+            enriched.append(node)
+            continue
+
+        explicit_only = node.node_type in _EXPLICIT_CITATION_TYPES
+        default_prefix = None
+        if not explicit_only:
+            if node.node_type == NodeType.MILESTONE:
+                default_prefix = "M"
+            elif node.node_type == NodeType.DELIVERABLE:
+                default_prefix = "D"
+
+        contract_id = normalize_contract_id_value(
+            props.get("contract_id"),
+            default_prefix=default_prefix,
+        )
+        # Activity/Requirement: drop bare-number / unconfirmed LLM contract_id
+        if explicit_only and contract_id:
+            confirmed = extract_contract_ids(label) | extract_contract_ids(
+                evidence_by_node.get(node.node_id, "")
+            )
+            if contract_id not in confirmed:
+                contract_id = None
+                props.pop("contract_id", None)
+
+        if not contract_id and node.node_type in _CONTRACT_NODE_TYPES:
+            candidates = set(extract_contract_ids(label))
+            candidates |= extract_contract_ids(evidence_by_node.get(node.node_id, ""))
+            contract_id = prefer_contract_id_for_type(candidates, node.node_type)
+
+        if (
+            not contract_id
+            and not explicit_only
+            and node.node_type == NodeType.DELIVERABLE
+            and deliv_table
+        ):
+            contract_id = match_table_contract_id(label, deliv_table)
+        if (
+            not contract_id
+            and not explicit_only
+            and node.node_type == NodeType.MILESTONE
+            and mls_table
+        ):
+            contract_id = match_table_contract_id(label, mls_table)
+
+        # Sole-id chunk bind: only for Deliverable/Milestone when there is no
+        # multi-row table in the chunk (tables have many ambient numbers).
+        if (
+            not contract_id
+            and node.node_type in (NodeType.DELIVERABLE, NodeType.MILESTONE)
+            and not deliv_table
+            and not mls_table
+            and chunk_explicit_ids
+        ):
+            deliv_count = sum(
+                1 for n in result.nodes if n.node_type == NodeType.DELIVERABLE
+            )
+            mls_count = sum(
+                1 for n in result.nodes if n.node_type == NodeType.MILESTONE
+            )
+            family = prefer_contract_id_for_type(chunk_explicit_ids, node.node_type)
+            same_family = {c for c in chunk_explicit_ids if family and c[0] == family[0]}
+            sole_node = (
+                (node.node_type == NodeType.DELIVERABLE and deliv_count == 1)
+                or (node.node_type == NodeType.MILESTONE and mls_count == 1)
+            )
+            if family and len(same_family) == 1 and sole_node:
+                contract_id = family
+
+        if contract_id:
+            props["contract_id"] = contract_id
+            label = label_with_contract_id(label, contract_id)
+        else:
+            props.pop("contract_id", None)
+
+        enriched.append(
+            node.model_copy(update={"label": label, "properties": props})
+        )
+
+    return result.model_copy(update={"nodes": enriched})
+
+
+def filter_noise_extracted_nodes(
+    result: RelationExtractionResult,
+) -> RelationExtractionResult:
+    """Drop generic/RACI placeholder nodes and edges that reference them."""
+    kept_nodes = [
+        n for n in result.nodes if not is_noise_label(n.node_type, n.label)
+    ]
+    kept_ids = {n.node_id for n in kept_nodes}
+    sentinels = {CHUNK_SOURCE_ID, SOW_SOURCE_ID, PROJECT_SOURCE_ID}
+    kept_edges = [
+        e
+        for e in result.edges
+        if (e.source_id in kept_ids or e.source_id in sentinels)
+        and (e.target_id in kept_ids or e.target_id in sentinels)
+    ]
+    return result.model_copy(update={"nodes": kept_nodes, "edges": kept_edges})
 
 
 async def ollama_extract_relations(
@@ -316,7 +474,9 @@ async def extract_relations_from_chunk(
             document_id=document_id,
             project_name=project_name,
         )
-        return validate_extraction_result(result, document_type)
+        result = validate_extraction_result(result, document_type)
+        result = filter_noise_extracted_nodes(result)
+        return enrich_contract_ids_on_nodes(result, chunk_text)
     except Exception as exc:
         logger.warning(
             "Relation extraction failed for chunk %s: %s",
