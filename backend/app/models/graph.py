@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from enum import Enum
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -172,6 +172,8 @@ ALLOWED_EDGE_PAIRS: Dict[EdgeType, List[Tuple[NodeType, NodeType]]] = {
     EdgeType.ADDRESSES: [
         (NodeType.RISK, NodeType.DELIVERABLE),
         (NodeType.RISK, NodeType.MILESTONE),
+        (NodeType.RISK, NodeType.REQUIREMENT),
+        (NodeType.RISK, NodeType.ACTIVITY),
         (NodeType.CONTROL, NodeType.DELIVERABLE),
         (NodeType.CONTROL, NodeType.MILESTONE),
     ],
@@ -188,6 +190,7 @@ ALLOWED_EDGE_PAIRS: Dict[EdgeType, List[Tuple[NodeType, NodeType]]] = {
         (NodeType.DELIVERABLE, NodeType.DELIVERABLE),
         (NodeType.ACTIVITY, NodeType.ACTIVITY),
         (NodeType.REQUIREMENT, NodeType.REQUIREMENT),
+        (NodeType.RISK, NodeType.RISK),
         (NodeType.SYSTEM_COMPONENT, NodeType.SYSTEM_COMPONENT),
     ],
 }
@@ -303,6 +306,263 @@ CROSS_ARTIFACT_ONTOLOGY_VERSION = "0.3.0-cross-artifact"
 # Deliverable / milestone ID tokens shared across SOW and solution text
 DELIVERABLE_ID_RE = re.compile(r"\b([Dd]-\d+)\b")
 MILESTONE_ID_RE = re.compile(r"\b([Mm]-\d+)\b")
+# Phrase forms: "Deliverable 12", "SOW deliverable #12", "Milestone no. 3"
+DELIVERABLE_NUM_PHRASE_RE = re.compile(
+    r"\b(?:SOW\s+)?[Dd]eliverable(?:s)?\s*(?:#|no\.?|number|num\.?)?\s*(\d+)\b"
+)
+MILESTONE_NUM_PHRASE_RE = re.compile(
+    r"\b(?:SOW\s+)?[Mm]ilestone(?:s)?\s*(?:#|no\.?|number|num\.?)?\s*(\d+)\b"
+)
+
+# Generic / RACI labels that must not become semantic nodes
+NOISE_LABELS_BY_TYPE: Dict[NodeType, FrozenSet[str]] = {
+    NodeType.ROLE: frozenset(
+        {
+            "responsible",
+            "accountable",
+            "consulted",
+            "informed",
+            "raci",
+            "role",
+            "roles",
+        }
+    ),
+    NodeType.DELIVERABLE: frozenset(
+        {
+            "deliverable",
+            "deliverables",
+            "sow deliverable",
+            "sow deliverables",
+        }
+    ),
+    NodeType.MILESTONE: frozenset(
+        {
+            "milestone",
+            "milestones",
+        }
+    ),
+}
+
+
+def extract_contract_ids(text: str) -> Set[str]:
+    """Return normalized contract IDs (D-12, M-3) from labels or prose."""
+    found: Set[str] = set()
+    # Ignore "Table 2-1" / "table 2.1" style refs — not deliverable contract ids
+    scrubbed = re.sub(r"(?i)\btable\s*\d+([.-]\d+)*\b", " ", text or "")
+    for m in DELIVERABLE_ID_RE.finditer(scrubbed):
+        found.add(m.group(1).upper())
+    for m in MILESTONE_ID_RE.finditer(scrubbed):
+        found.add(m.group(1).upper())
+    for m in DELIVERABLE_NUM_PHRASE_RE.finditer(scrubbed):
+        found.add(f"D-{m.group(1)}")
+    for m in MILESTONE_NUM_PHRASE_RE.finditer(scrubbed):
+        found.add(f"M-{m.group(1)}")
+    return found
+
+
+# Numbered SOW tables: "# | Deliverable Name | ..." then "12 | CSG Core Product deployment"
+_DELIVERABLE_TABLE_HINT_RE = re.compile(
+    r"(?i)\b(csg\s+deliverables?|deliverable\s+name|deliverables?\s+table|#\s*deliverable)\b"
+)
+_MILESTONE_TABLE_HINT_RE = re.compile(
+    r"(?i)\b(milestones?\s+table|milestone\s+name|#\s*milestone)\b"
+)
+_NUMBERED_TABLE_LINE_RE = re.compile(r"(?m)^\s*(\d{1,3})\s+(.+)$")
+_TABLE_REF_LABEL_RE = re.compile(r"(?i)^\s*table\s*\d")
+
+
+def _first_table_cell(rest: str) -> str:
+    """Take Deliverable Name cell only (stop before description / Yes|No columns)."""
+    raw = (rest or "").strip()
+    if not raw:
+        return ""
+    # Tab or pipe separated
+    if "\t" in raw:
+        return raw.split("\t", 1)[0].strip(" .")
+    if "|" in raw:
+        return raw.split("|", 1)[0].strip(" .")
+    # Two+ spaces often separate name from description
+    parts = re.split(r"\s{2,}", raw, maxsplit=1)
+    if len(parts) > 1:
+        return parts[0].strip(" .")
+    words = raw.split()
+    if len(words) <= 10:
+        return raw.strip(" .")
+    for i in range(3, min(12, len(words))):
+        chunk = " ".join(words[:i])
+        nxt = words[i]
+        if nxt[:1].islower() or nxt.lower() in {
+            "yes",
+            "no",
+            "installation",
+            "configuration",
+            "defines",
+            "records",
+        }:
+            return chunk.strip(" .")
+    return " ".join(words[:8]).strip(" .")
+
+
+def extract_numbered_table_rows(
+    text: str,
+    *,
+    prefix: str = "D",
+) -> List[Tuple[str, str]]:
+    """
+    Parse numbered deliverable/milestone table lines into (D-N, name) pairs.
+
+    Only the **name** column is kept (not Description / Content), so matching
+    does not bind description fragments to the wrong row.
+    """
+    raw = text or ""
+    if prefix == "M":
+        if not _MILESTONE_TABLE_HINT_RE.search(raw):
+            return []
+    elif not _DELIVERABLE_TABLE_HINT_RE.search(raw):
+        return []
+
+    rows: List[Tuple[str, str]] = []
+    seen_nums: Set[str] = set()
+    for m in _NUMBERED_TABLE_LINE_RE.finditer(raw):
+        num, rest = m.group(1), m.group(2).strip()
+        if not rest or rest.lower().startswith("deliverable name"):
+            continue
+        if rest.lower().startswith("milestone name"):
+            continue
+        if num == "0" or rest.lower().startswith("#"):
+            continue
+        name = _first_table_cell(rest)
+        if len(name) < 3:
+            continue
+        if name.lower() in {"deliverable name", "description", "description / content", "milestone name"}:
+            continue
+        if _TABLE_REF_LABEL_RE.match(name):
+            continue
+        cid = f"{prefix}-{num}"
+        if cid in seen_nums:
+            continue
+        seen_nums.add(cid)
+        rows.append((cid, name))
+    return rows
+
+
+def match_table_contract_id(
+    label: str,
+    table_rows: List[Tuple[str, str]],
+) -> Optional[str]:
+    """
+    Match an extracted label to a numbered table **name** (not description).
+
+    Requires slug equality or mutual containment between label and name cell.
+    """
+    if not table_rows or not (label or "").strip():
+        return None
+    clean = DELIVERABLE_ID_RE.sub("", label or "")
+    clean = MILESTONE_ID_RE.sub("", clean).strip(" :-")
+    if len(clean) < 3 or _TABLE_REF_LABEL_RE.match(clean):
+        return None
+    label_l = clean.lower()
+    label_slug = normalize_slug(clean)
+    hits: List[str] = []
+    for cid, name in table_rows:
+        name_l = (name or "").lower().strip()
+        name_slug = normalize_slug(name)
+        if not name_l or name_slug == "unknown":
+            continue
+        if label_slug == name_slug:
+            hits.append(cid)
+            continue
+        # Mutual containment only on the name cell (min length guards)
+        if len(label_l) >= 8 and len(name_l) >= 8:
+            if label_l in name_l or name_l in label_l:
+                hits.append(cid)
+    uniq = list(dict.fromkeys(hits))
+    if len(uniq) == 1:
+        return uniq[0]
+    return None
+
+
+def is_table_reference_label(label: str) -> bool:
+    """True for labels like 'Table 2-1: …' that must not get D-N ids."""
+    clean = DELIVERABLE_ID_RE.sub("", label or "")
+    clean = MILESTONE_ID_RE.sub("", clean).strip(" :-")
+    return bool(_TABLE_REF_LABEL_RE.match(clean))
+
+
+def normalize_contract_id_value(
+    raw: Any,
+    *,
+    default_prefix: Optional[str] = None,
+) -> Optional[str]:
+    """Normalize a stored/LLM contract_id property to D-N or M-N."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    ids = extract_contract_ids(text)
+    if ids:
+        # Prefer explicit token if the value is already D-/M-
+        upper = text.upper()
+        if upper in ids:
+            return upper
+        # Single phrase → single id
+        if len(ids) == 1:
+            return next(iter(ids))
+        # Prefer D- then M- when ambiguous
+        for prefix in ("D-", "M-"):
+            for cid in sorted(ids):
+                if cid.startswith(prefix):
+                    return cid
+        return sorted(ids)[0]
+    # Bare number from LLM / table when type prefix is known
+    if default_prefix in ("D", "M") and re.fullmatch(r"\d{1,3}", text):
+        return f"{default_prefix}-{text}"
+    return None
+
+
+def prefer_contract_id_for_type(ids: Set[str], node_type: NodeType) -> Optional[str]:
+    """Pick the best contract id for a node type from a candidate set."""
+    if not ids:
+        return None
+    if node_type == NodeType.MILESTONE:
+        preferred = sorted(c for c in ids if c.startswith("M-"))
+        if preferred:
+            return preferred[0]
+    if node_type in (NodeType.DELIVERABLE, NodeType.ACTIVITY, NodeType.REQUIREMENT):
+        preferred = sorted(c for c in ids if c.startswith("D-"))
+        if preferred:
+            return preferred[0]
+    # Fallbacks
+    for prefix in ("D-", "M-"):
+        preferred = sorted(c for c in ids if c.startswith(prefix))
+        if preferred:
+            return preferred[0]
+    return sorted(ids)[0]
+
+
+def is_noise_label(node_type: NodeType, label: str) -> bool:
+    """True when the label is a generic/RACI placeholder, not a real entity."""
+    key = (label or "").strip().lower()
+    if not key:
+        return True
+    if node_type == NodeType.DELIVERABLE and is_table_reference_label(label):
+        return True
+    noise = NOISE_LABELS_BY_TYPE.get(node_type)
+    return bool(noise and key in noise)
+
+
+def label_with_contract_id(label: str, contract_id: str) -> str:
+    """Ensure the human label starts with the contract id for search/linking."""
+    label = (label or "").strip()
+    cid = (contract_id or "").strip().upper()
+    if not cid:
+        return label
+    if cid.lower() in label.lower() or extract_contract_ids(label):
+        return label
+    if not label:
+        return cid
+    return f"{cid} {label}"
 
 
 def normalize_slug(label: str, max_len: int = 48) -> str:

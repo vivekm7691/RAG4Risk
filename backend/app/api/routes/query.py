@@ -89,6 +89,7 @@ def _graph_expansion_from_result(result) -> GraphExpansionInfo:
         timing_ms=result.timing_ms or None,
         merge_strategy=getattr(result, "merge_strategy", None),
         chunk_sources=getattr(result, "chunk_sources", None) or None,
+        seed_mode=getattr(result, "seed_mode", None),
     )
 
 
@@ -108,6 +109,7 @@ async def _augment_with_graph_if_enabled(
             chunks,
             project_name=request.project_name or "",
             query=request.query or "",
+            seed_mode=request.graph_seed_mode,
         )
         graph_elapsed = time.perf_counter() - graph_start
         info = _graph_expansion_from_result(result)

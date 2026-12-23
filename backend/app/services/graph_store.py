@@ -6,7 +6,7 @@ import logging
 import re
 import time
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Protocol, Set, runtime_checkable
+from typing import Any, Dict, List, Optional, Protocol, Set, Tuple, runtime_checkable
 
 from pydantic import BaseModel, Field
 from neo4j import AsyncGraphDatabase, AsyncDriver
@@ -43,6 +43,57 @@ _SEMANTIC_PREFIXES = (
 )
 _ROW_PREFIX_RE = re.compile(r"^(risk|issue):([^:]+):row:\d+$")
 
+# Phase 5.3: edges that mark a path as semantic (keep in sync with graph_retrieval._SEMANTIC_PATH_RELS)
+_SEMANTIC_PATH_RELS = frozenset(
+    {
+        "EXTRACTED_FROM",
+        "IMPLEMENTS",
+        "SAME_AS",
+        "ADDRESSES",
+        "DESCRIBES_CURRENT_STATE_OF",
+        "TRACES_TO",
+        "GAPS",
+        "DEFINES",
+        "HAS_DELIVERABLE",
+        "HAS_MILESTONE",
+        "PRODUCES",
+        "IS_RESPONSIBLE_FOR",
+        "ASSOCIATED_WITH",
+        "MITIGATES",
+        "REFERENCES",
+        "RELATES_TO",
+        "DESCRIBES",
+        "IMPLIES_ASSUMPTION",
+        "REQUIRES_ACCEPTANCE_OF",
+        "REFERENCES_REQUIREMENT",
+        "FROM_ROW",
+        "RECORDED_IN",
+    }
+)
+
+
+def _path_kind_from_rels(rel_types: List[str]) -> str:
+    if any(r in _SEMANTIC_PATH_RELS for r in (rel_types or [])):
+        return "semantic"
+    return "structural"
+
+
+def _merge_chunk_path_kind(kinds: Dict[str, str], chunk_id: str, kind: str) -> None:
+    if not chunk_id:
+        return
+    if kinds.get(chunk_id) == "semantic":
+        return
+    kinds[chunk_id] = kind
+
+
+def _chunk_id_from_semantic_node(node_id: str) -> Optional[str]:
+    """If node_id is prefix:document_id:chunk_id:slug, return chunk_id."""
+    parts = (node_id or "").split(":")
+    if len(parts) >= 3 and parts[0] in _SEMANTIC_PREFIXES and parts[0] not in ("risk", "issue"):
+        return parts[2] or None
+    return None
+
+
 _graph_store_instance: Optional["GraphStore"] = None
 _graph_connection_ok: Optional[bool] = None
 _graph_connection_checked_at: float = 0.0
@@ -54,6 +105,8 @@ class GraphNeighborhoodResult(BaseModel):
     chunk_ids: List[str] = Field(default_factory=list)
     node_ids: List[str] = Field(default_factory=list)
     paths_summary: List[str] = Field(default_factory=list)
+    # Phase 5.3: full (untruncated) chunk_id -> semantic|structural from expansion paths
+    chunk_path_kinds: Dict[str, str] = Field(default_factory=dict)
 
 
 class GraphTextSearchResult(BaseModel):
@@ -95,6 +148,17 @@ class GraphStore(Protocol):
         limit: int,
         *,
         project_name: str,
+    ) -> GraphTextSearchResult: ...
+
+    async def find_seed_nodes(
+        self,
+        *,
+        project_name: str,
+        lucene_query: str,
+        label_terms: List[str],
+        contract_ids: List[str],
+        id_suffixes: List[str],
+        limit: int,
     ) -> GraphTextSearchResult: ...
 
     async def chunks_linked_to_nodes(
@@ -212,6 +276,18 @@ class DisabledGraphStore:
     ) -> GraphTextSearchResult:
         return GraphTextSearchResult()
 
+    async def find_seed_nodes(
+        self,
+        *,
+        project_name: str,
+        lucene_query: str,
+        label_terms: List[str],
+        contract_ids: List[str],
+        id_suffixes: List[str],
+        limit: int,
+    ) -> GraphTextSearchResult:
+        return GraphTextSearchResult()
+
     async def chunks_linked_to_nodes(
         self,
         node_ids: List[str],
@@ -274,6 +350,8 @@ class Neo4jGraphStore:
             "FOR (n:GraphNode) ON (n.project_name)",
             "CREATE INDEX graph_node_document IF NOT EXISTS "
             "FOR (n:GraphNode) ON (n.document_id)",
+            "CREATE INDEX graph_node_contract_id IF NOT EXISTS "
+            "FOR (n:GraphNode) ON (n.contract_id)",
         ]
         async with driver.session(database=self._database) as session:
             for stmt in statements:
@@ -430,6 +508,7 @@ class Neo4jGraphStore:
         chunk_ids_out: List[str] = []
         node_ids: List[str] = []
         paths_summary: List[str] = []
+        chunk_path_kinds: Dict[str, str] = {}
 
         async with driver.session(database=self._database) as session:
             result = await session.run(
@@ -442,9 +521,17 @@ class Neo4jGraphStore:
                 nid = record["node_id"]
                 node_ids.append(nid)
                 labels = record["labels"] or []
+                rel_types = list(record["rel_types"] or [])
+                kind = _path_kind_from_rels(rel_types)
                 if "Chunk" in labels:
-                    chunk_ids_out.append(_strip_chunk_prefix(nid))
-                rel_types = record["rel_types"] or []
+                    cid = _strip_chunk_prefix(nid)
+                    chunk_ids_out.append(cid)
+                    _merge_chunk_path_kind(chunk_path_kinds, cid, kind)
+                else:
+                    # Entity on a semantic path may embed the source chunk_id in its node_id
+                    hinted = _chunk_id_from_semantic_node(nid)
+                    if hinted and kind == "semantic":
+                        _merge_chunk_path_kind(chunk_path_kinds, hinted, "semantic")
                 if rel_types:
                     paths_summary.append(f"…-{'-'.join(rel_types)}->{nid}")
 
@@ -452,6 +539,7 @@ class Neo4jGraphStore:
             chunk_ids=chunk_ids_out,
             node_ids=node_ids,
             paths_summary=paths_summary[:20],
+            chunk_path_kinds=chunk_path_kinds,
         )
 
     async def text_search_seed(
@@ -469,7 +557,7 @@ class Neo4jGraphStore:
         project_name = project_name.strip()
         driver = await self._get_driver()
         cypher = f"""
-        CALL db.index.fulltext.queryNodes('{self.FULLTEXT_INDEX}', $query)
+        CALL db.index.fulltext.queryNodes('{self.FULLTEXT_INDEX}', $lucene_query)
         YIELD node, score
         WHERE node.project_name = $project_name
         RETURN node.node_id AS node_id, score
@@ -483,7 +571,7 @@ class Neo4jGraphStore:
             async with driver.session(database=self._database) as session:
                 result = await session.run(
                     cypher,
-                    query=q,
+                    lucene_query=q,
                     project_name=project_name,
                     limit=limit,
                 )
@@ -495,6 +583,111 @@ class Neo4jGraphStore:
 
         return GraphTextSearchResult(node_ids=node_ids, scores=scores)
 
+    async def find_seed_nodes(
+        self,
+        *,
+        project_name: str,
+        lucene_query: str,
+        label_terms: List[str],
+        contract_ids: List[str],
+        id_suffixes: List[str],
+        limit: int,
+    ) -> GraphTextSearchResult:
+        """Lexical entity seeds from any query tokens — not a single contract-id pattern.
+
+        Ranking prefers exact contract_id, then id suffix (D-12 / M-3), then how many
+        question tokens appear in the label (so "core product" beats a lone generic hit).
+        Optional Lucene is recall-only and cannot displace higher-ranked id/label hits.
+        """
+        limit = max(1, int(limit))
+        project_name = (project_name or "").strip()
+        lucene_query = (lucene_query or "").strip()
+        label_terms = [t for t in (label_terms or []) if t]
+        contract_ids = [c for c in (contract_ids or []) if c]
+        id_suffixes = [s for s in (id_suffixes or []) if s]
+        if not project_name or (
+            not lucene_query and not label_terms and not contract_ids and not id_suffixes
+        ):
+            return GraphTextSearchResult()
+
+        ranked: List[Tuple[str, float]] = []
+        seen: Set[str] = set()
+
+        def _add(nid: str, score: float) -> None:
+            if not nid or nid in seen:
+                return
+            seen.add(nid)
+            ranked.append((nid, score))
+
+        driver = await self._get_driver()
+        try:
+            async with driver.session(database=self._database) as session:
+                if label_terms or contract_ids or id_suffixes:
+                    lex = await session.run(
+                        """
+                        MATCH (n:GraphNode)
+                        WHERE n.project_name = $project_name
+                          AND NOT n:Chunk AND NOT n:Document
+                          AND NOT n:Project AND NOT n:StatementOfWork
+                        WITH n,
+                             CASE WHEN n.contract_id IS NOT NULL
+                                  AND n.contract_id IN $contract_ids
+                                  THEN 100 ELSE 0 END AS id_hit,
+                             CASE WHEN n.contract_id IS NOT NULL AND any(
+                                  s IN $id_suffixes
+                                  WHERE n.contract_id ENDS WITH ('-' + s)
+                             ) THEN 40 ELSE 0 END AS suffix_hit,
+                             size([t IN $label_terms
+                                   WHERE toLower(coalesce(n.label, ''))
+                                         CONTAINS toLower(t)]) AS term_hits
+                        WHERE id_hit > 0 OR suffix_hit > 0 OR term_hits > 0
+                        RETURN n.node_id AS node_id,
+                               (id_hit + suffix_hit + (term_hits * 10.0)) AS score
+                        ORDER BY score DESC, term_hits DESC
+                        LIMIT $limit
+                        """,
+                        project_name=project_name,
+                        label_terms=label_terms,
+                        contract_ids=contract_ids,
+                        id_suffixes=id_suffixes,
+                        limit=limit,
+                    )
+                    async for record in lex:
+                        _add(record["node_id"], float(record["score"]))
+
+                if lucene_query:
+                    try:
+                        ft = await session.run(
+                            f"""
+                            CALL db.index.fulltext.queryNodes('{self.FULLTEXT_INDEX}', $lucene_query)
+                            YIELD node, score
+                            WHERE node.project_name = $project_name
+                              AND NOT node:Chunk AND NOT node:Document
+                              AND NOT node:Project AND NOT node:StatementOfWork
+                            RETURN node.node_id AS node_id, score
+                            ORDER BY score DESC
+                            LIMIT $limit
+                            """,
+                            lucene_query=lucene_query,
+                            project_name=project_name,
+                            limit=limit,
+                        )
+                        async for record in ft:
+                            # Lucene is extra recall; keep below id/label ranks.
+                            _add(record["node_id"], min(float(record["score"]), 9.0))
+                    except Exception as exc:
+                        logger.warning("Graph full-text seed unavailable: %s", exc)
+        except Neo4jError as exc:
+            logger.warning("Graph find_seed_nodes failed: %s", exc)
+            return GraphTextSearchResult()
+
+        ranked.sort(key=lambda item: item[1], reverse=True)
+        keep = ranked[:limit]
+        return GraphTextSearchResult(
+            node_ids=[nid for nid, _ in keep],
+            scores=[score for _, score in keep],
+        )
+
     async def chunks_linked_to_nodes(
         self,
         node_ids: List[str],
@@ -502,28 +695,30 @@ class Neo4jGraphStore:
         project_name: str,
         limit: int = 50,
     ) -> GraphNeighborhoodResult:
-        """Resolve semantic/other nodes to linked Chunk IDs (1–2 hops)."""
+        """Resolve entities to provenance chunks via EXTRACTED_FROM only.
+
+        Undirected 2-hop through Document/CONTAINS_CHUNK would pull sibling
+        chunks that never matched the question.
+        """
         seeds = [nid for nid in (node_ids or []) if nid]
         if not seeds:
             return GraphNeighborhoodResult()
 
         limit = max(1, int(limit))
         project_name = project_name.strip()
-        depth = min(2, settings.GRAPH_MAX_DEPTH)
         driver = await self._get_driver()
-        query = f"""
+        query = """
         MATCH (seed:GraphNode)
         WHERE seed.node_id IN $seed_ids AND seed.project_name = $project_name
-        MATCH path = (seed)-[*1..{depth}]-(chunk:GraphNode:Chunk)
+        MATCH path = (seed)-[:EXTRACTED_FROM]-(chunk:GraphNode:Chunk)
         WHERE chunk.project_name = $project_name
-        WITH chunk, path
-        ORDER BY length(path)
         RETURN DISTINCT chunk.node_id AS node_id,
                [r IN relationships(path) | type(r)] AS rel_types
         LIMIT $limit
         """
         chunk_ids_out: List[str] = []
         paths_summary: List[str] = []
+        chunk_path_kinds: Dict[str, str] = {}
         seen: Set[str] = set()
 
         async with driver.session(database=self._database) as session:
@@ -540,7 +735,10 @@ class Neo4jGraphStore:
                     continue
                 seen.add(cid)
                 chunk_ids_out.append(cid)
-                rel_types = record["rel_types"] or []
+                rel_types = list(record["rel_types"] or [])
+                _merge_chunk_path_kind(
+                    chunk_path_kinds, cid, _path_kind_from_rels(rel_types)
+                )
                 if rel_types:
                     paths_summary.append(f"…-{'-'.join(rel_types)}->{nid}")
 
@@ -548,6 +746,7 @@ class Neo4jGraphStore:
             chunk_ids=chunk_ids_out,
             node_ids=list(seeds),
             paths_summary=paths_summary[:20],
+            chunk_path_kinds=chunk_path_kinds,
         )
 
     async def list_nodes_by_types(
@@ -568,6 +767,7 @@ class Neo4jGraphStore:
                n.node_type AS node_type,
                n.label AS label,
                n.document_id AS document_id,
+               n.contract_id AS contract_id,
                d.document_type AS document_type
         """
         rows: List[Dict[str, Any]] = []
@@ -585,6 +785,7 @@ class Neo4jGraphStore:
                         "label": record["label"] or "",
                         "document_id": record["document_id"],
                         "document_type": record["document_type"],
+                        "contract_id": record["contract_id"],
                     }
                 )
         return rows

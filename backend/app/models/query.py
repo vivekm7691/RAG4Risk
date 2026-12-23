@@ -1,7 +1,9 @@
 """Query models for RAG4Risk"""
 
-from typing import List, Optional, Dict, Any
+from typing import List, Literal, Optional, Dict, Any
 from pydantic import BaseModel, Field
+
+GraphSeedMode = Literal["vector", "entity", "both"]
 
 
 class SourceCitation(BaseModel):
@@ -118,6 +120,15 @@ class QueryRequest(BaseModel):
         False,
         description="When true and server GRAPH_ENABLED, expand vector hits via Neo4j neighborhood (requires project_name)",
     )
+    graph_seed_mode: GraphSeedMode = Field(
+        "both",
+        description=(
+            "How Neo4j expansion is seeded when use_graph_augmentation is true. "
+            "vector = expand from Qdrant hits only; "
+            "entity = expand from graph nodes matching the question tokens; "
+            "both = entity-linked chunks first, then vector hits (default)."
+        ),
+    )
 
 
 class GraphExpansionInfo(BaseModel):
@@ -136,7 +147,13 @@ class GraphExpansionInfo(BaseModel):
     merge_strategy: Optional[str] = None
     chunk_sources: Optional[Dict[str, str]] = Field(
         None,
-        description="chunk_id -> vector | graph | both",
+        description=(
+            "chunk_id -> vector | both | graph | graph_semantic | graph_structural"
+        ),
+    )
+    seed_mode: Optional[str] = Field(
+        None,
+        description="vector | entity | both — which seed strategy was used for expansion",
     )
 
 
