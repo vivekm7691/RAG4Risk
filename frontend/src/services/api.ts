@@ -201,6 +201,7 @@ export const DOCUMENT_TYPE_OPTIONS: { value: string; label: string }[] = [
   { value: 'proposal document', label: 'Proposal' },
   { value: 'risk register', label: 'Risk register (.xlsx)' },
   { value: 'issue log', label: 'Issue log (.xlsx)' },
+  { value: 'status report', label: 'Status report (.pptx)' },
 ];
 
 function formatAxiosError(scope: string, e: unknown): string {

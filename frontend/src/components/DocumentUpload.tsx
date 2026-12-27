@@ -6,8 +6,14 @@ import './Phase4Pages.css';
 
 const MAX_BYTES = 50 * 1024 * 1024;
 
-function extensionForType(documentType: string): '.docx' | '.xlsx' {
-  return documentType === 'risk register' || documentType === 'issue log' ? '.xlsx' : '.docx';
+function extensionForType(documentType: string): '.docx' | '.xlsx' | '.pptx' {
+  if (documentType === 'risk register' || documentType === 'issue log') {
+    return '.xlsx';
+  }
+  if (documentType === 'status report') {
+    return '.pptx';
+  }
+  return '.docx';
 }
 
 export function DocumentUpload() {
@@ -106,8 +112,8 @@ export function DocumentUpload() {
     <div className="phase4-page">
       <h1>Upload documents</h1>
       <p className="page-lead">
-        Word types use <code>.docx</code>; risk register and issue log use <code>.xlsx</code>. Max{' '}
-        {MAX_BYTES / (1024 * 1024)} MB.
+        Word types use <code>.docx</code>; risk register and issue log use <code>.xlsx</code>;
+        status reports use <code>.pptx</code>. Max {MAX_BYTES / (1024 * 1024)} MB.
       </p>
 
       <div className="phase4-form">

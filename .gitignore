@@ -42,6 +42,9 @@ Thumbs.db
 *.sqlite
 chroma_data/
 Samples/
+backend/uploads/
+uploads/
+test_document.docx
 GitHub Branching Strategy for RAG4Risk.md
 GitHub Branching Strategy for RAG4Risk.docx
 

@@ -13,6 +13,7 @@ class DocumentType(str, Enum):
     PROPOSAL = "proposal document"
     RISK_REGISTER = "risk register"
     ISSUE_LOG = "issue log"
+    STATUS_REPORT = "status report"
 
 
 class DocumentUpload(BaseModel):
