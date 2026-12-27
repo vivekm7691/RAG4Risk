@@ -405,9 +405,12 @@ async def sync_document_to_graph(
     )
 
     chunks_extracted = 0
+    # Status reports stay structural-only (Project/Document/Chunk). Semantic risk
+    # proposals are Phase 6.2 agent + human review — not Word-style LLM extract.
     is_word = document_type not in (
         DocumentType.RISK_REGISTER.value,
         DocumentType.ISSUE_LOG.value,
+        DocumentType.STATUS_REPORT.value,
     )
 
     if is_word and settings.GRAPH_EXTRACT_ON_INGEST:

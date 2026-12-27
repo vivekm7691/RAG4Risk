@@ -72,7 +72,7 @@ class Settings(BaseSettings):
     
     # File Upload Settings
     MAX_UPLOAD_SIZE: int = 50 * 1024 * 1024  # 50MB
-    ALLOWED_EXTENSIONS: List[str] = [".docx", ".xlsx"]
+    ALLOWED_EXTENSIONS: List[str] = [".docx", ".xlsx", ".pptx"]
 
     # Knowledge graph (Neo4j) — Phase 1
     GRAPH_ENABLED: bool = False

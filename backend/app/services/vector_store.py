@@ -37,6 +37,7 @@ _FILTER_PAYLOAD_INDEX_FIELDS = (
     ("status", PayloadSchemaType.KEYWORD),
     ("category", PayloadSchemaType.KEYWORD),
     ("owner", PayloadSchemaType.KEYWORD),
+    ("reporting_period", PayloadSchemaType.KEYWORD),
 )
 
 # Singleton instance

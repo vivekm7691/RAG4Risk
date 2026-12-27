@@ -21,6 +21,7 @@ from app.models.document import (
 from app.services.document_parser import DocumentParser
 from app.services.project_metadata import ProjectMetadataService
 from app.services.excel_parser import ExcelParser
+from app.services.powerpoint_parser import PowerPointParser
 from app.services.chunker import Chunker
 from app.services.embeddings import EmbeddingService
 from app.services.vector_store import get_vector_store
@@ -34,6 +35,7 @@ router = APIRouter()
 # Initialize services
 document_parser = DocumentParser()
 excel_parser = ExcelParser()
+powerpoint_parser = PowerPointParser()
 chunker = Chunker()
 embedding_service = EmbeddingService()
 project_metadata_service = ProjectMetadataService()
@@ -51,12 +53,12 @@ async def upload_document(
     project_metadata: Optional[str] = Form(None, description="Optional JSON: {customer, csg_products?, csg_role?, ...} for Phase 3.5 project metadata"),
 ):
     """
-    Upload a document (Word or Excel) and process it into the vector database.
+    Upload a document (Word, Excel, or PowerPoint) and process it into the vector database.
     
-    - **file**: Document file (.docx for Word, .xlsx for Excel)
+    - **file**: Document file (.docx, .xlsx, or .pptx for status reports)
     - **project_name**: Name of the project this document belongs to
     - **document_type**: Type of document (statement of work, solution description document,
-      proposal document, risk register, issue log)
+      proposal document, risk register, issue log, status report)
     - **project_metadata**: Optional JSON string with customer (required) and optional fields:
       csg_products, csg_role, integration_complexity, client_type, project_size, project_complexity, date_range.
       If provided, creates/updates project metadata for similarity and past-projects feature.
@@ -86,6 +88,12 @@ async def upload_document(
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Excel document types require .xlsx files, got {file_ext}"
+                )
+        elif doc_type == DocumentType.STATUS_REPORT:
+            if file_ext != ".pptx":
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Status report requires a .pptx file, got {file_ext}"
                 )
         else:
             if file_ext != ".docx":
@@ -130,6 +138,23 @@ async def upload_document(
                     **file_metadata
                 })
                 
+                row_count = len(chunks)
+            elif doc_type == DocumentType.STATUS_REPORT:
+                # PowerPoint status report — claim-level rows (bullets / table rows)
+                parse_result = powerpoint_parser.parse(str(temp_file_path), doc_type)
+                rows = parse_result["rows"]
+                file_metadata = parse_result["metadata"]
+
+                chunks = chunker.chunk_excel_rows(rows, {
+                    "document_id": document_id,
+                    "project_name": project_name,
+                    "document_type": doc_type.value,
+                    "file_name": file.filename,
+                    "file_size": file_size,
+                    "upload_date": datetime.utcnow().isoformat(),
+                    **file_metadata
+                })
+
                 row_count = len(chunks)
             else:
                 # Word document processing
