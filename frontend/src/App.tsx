@@ -6,6 +6,7 @@ import ChatInterface from './components/ChatInterface';
 import { DocumentUpload } from './components/DocumentUpload';
 import { DocumentList } from './components/DocumentList';
 import { ProjectSelector } from './components/ProjectSelector';
+import { RiskReview } from './components/RiskReview';
 import './App.css';
 
 function App() {
@@ -20,6 +21,7 @@ function App() {
                 <Route path="upload" element={<DocumentUpload />} />
                 <Route path="documents" element={<DocumentList />} />
                 <Route path="projects" element={<ProjectSelector />} />
+                <Route path="risks" element={<RiskReview />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Route>
             </Routes>

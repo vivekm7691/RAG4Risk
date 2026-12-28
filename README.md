@@ -24,7 +24,7 @@ The vector pipeline remains the baseline. The graph layer adds explicit relation
 | `proposal document` | Commercial proposal `.docx` | Pricing and commercial terms |
 | `risk register` | Excel | Row → `Risk` graph nodes |
 | `issue log` | Excel | Row → `Issue` graph nodes |
-| `status report` | PowerPoint `.pptx` | Claim-level chunks + `reporting_period`; structural graph only (Phase 6.1) |
+| `status report` | PowerPoint `.pptx` | Claim-level chunks + `reporting_period`; structural graph only (Phase 6.1). Phase 6.2 risk agent (off by default) proposes new risks via Risk Review. |
 
 ## Architecture
 

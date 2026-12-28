@@ -57,6 +57,14 @@ services:
       - GRAPH_RRF_STRUCTURAL_WEIGHT=${GRAPH_RRF_STRUCTURAL_WEIGHT:-0.25}
       - GRAPH_RRF_SEMANTIC_WEIGHT=${GRAPH_RRF_SEMANTIC_WEIGHT:-1.0}
       - GRAPH_RRF_DROP_STRUCTURAL_ONLY=${GRAPH_RRF_DROP_STRUCTURAL_ONLY:-false}
+      # Phase 6.2: risk agent (off by default)
+      - RISK_AGENT_ENABLED=${RISK_AGENT_ENABLED:-false}
+      - RISK_AGENT_MODEL=${RISK_AGENT_MODEL:-}
+      - RISK_AGENT_TIMEOUT_SECONDS=${RISK_AGENT_TIMEOUT_SECONDS:-300}
+      - RISK_DUPLICATE_THRESHOLD=${RISK_DUPLICATE_THRESHOLD:-0.85}
+      - RISK_CANDIDATE_DB_PATH=${RISK_CANDIDATE_DB_PATH:-data/risk_candidates.db}
+      - AGENT_MEMORY_ENABLED=${AGENT_MEMORY_ENABLED:-false}
+      - MEMORY_SESSION_STRATEGY=${MEMORY_SESSION_STRATEGY:-project}
     volumes:
       - ./backend:/app
       - backend_data:/app/data
@@ -120,7 +128,7 @@ services:
           memory: 8G
 
   neo4j:
-    image: neo4j:5-community
+    image: neo4j:5.26-community
     container_name: rag4risk-neo4j
     ports:
       - "7474:7474"

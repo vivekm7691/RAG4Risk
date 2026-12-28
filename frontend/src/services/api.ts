@@ -483,4 +483,81 @@ export async function streamQuery(
   }
 }
 
+/** Phase 6.2 risk candidate review */
+export interface ScopeImpact {
+  node_id?: string | null;
+  node_type?: string | null;
+  label?: string | null;
+  edge_hint?: 'ADDRESSES' | 'GAPS';
+}
+
+export interface RiskCandidate {
+  candidate_id: string;
+  project_name: string;
+  source_document_id: string;
+  source_slide?: number | null;
+  source_chunk_ids: string[];
+  description: string;
+  severity?: string | null;
+  category?: string | null;
+  owner?: string | null;
+  mitigation?: string | null;
+  rationale?: string | null;
+  confidence: number;
+  discovery_source: string;
+  impacts: ScopeImpact[];
+  needs_scope: boolean;
+  status: string;
+  duplicate_of_risk_id?: string | null;
+  reviewer_note?: string | null;
+  created_at?: string | null;
+  decided_at?: string | null;
+}
+
+export interface AnalyzeRisksResponse {
+  project_name: string;
+  document_id: string;
+  staged: number;
+  suppressed_duplicates: number;
+  candidates: RiskCandidate[];
+  message: string;
+}
+
+export const risksAPI = {
+  analyze: async (projectName: string, documentId: string) => {
+    const res = await apiClient.post<AnalyzeRisksResponse>('/api/risks/analyze', {
+      project_name: projectName,
+      document_id: documentId,
+    });
+    return res.data;
+  },
+  listCandidates: async (projectName?: string, status?: string) => {
+    const res = await apiClient.get<RiskCandidate[]>('/api/risks/candidates', {
+      params: {
+        project_name: projectName || undefined,
+        status: status || undefined,
+      },
+    });
+    return res.data;
+  },
+  approve: async (
+    candidateId: string,
+    body?: {
+      description?: string;
+      severity?: string;
+      reviewer_note?: string;
+      impacts?: ScopeImpact[];
+    }
+  ) => {
+    const res = await apiClient.post(`/api/risks/candidates/${candidateId}/approve`, body ?? {});
+    return res.data;
+  },
+  reject: async (candidateId: string, reviewerNote: string) => {
+    const res = await apiClient.post<RiskCandidate>(`/api/risks/candidates/${candidateId}/reject`, {
+      reviewer_note: reviewerNote,
+    });
+    return res.data;
+  },
+};
+
 export default apiClient;
