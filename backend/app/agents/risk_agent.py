@@ -1,4 +1,4 @@
-"""Phase 6.2 risk identification agent (Ollama OpenAI-compatible)."""
+"""Phase 6.2 risk identification agent (Ollama native /api/chat)."""
 
 from __future__ import annotations
 
@@ -8,12 +8,20 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from openai import AsyncOpenAI
+import httpx
 
 from app.config import settings
 from app.models.risk_agent import RiskCandidateDraft, RiskCandidateSet, ScopeImpact
+from app.services.query_intent_service import (
+    resolve_intent_ollama_base_url,
+    strip_reasoning_traces,
+)
 
 logger = logging.getLogger(__name__)
+
+
+class RiskAgentError(RuntimeError):
+    """The model call failed or its reply was unusable (distinct from 'no new risks')."""
 
 _PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "risk_agent_system.md"
 _JSON_FENCE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
@@ -33,11 +41,75 @@ def _risk_agent_model() -> str:
     )
 
 
-def _ollama_base() -> str:
-    base = (settings.INTENT_LLM_BASE_URL or settings.OLLAMA_BASE_URL or "").rstrip("/")
-    if base.endswith("/v1"):
-        return base
-    return f"{base}/v1"
+async def _chat(system: str, user: str) -> str:
+    """
+    One Ollama /api/chat call, no retries.
+
+    Uses the native endpoint because the OpenAI-compatible one ignores num_ctx and
+    falls back to the server default, which truncates the system prompt.
+    """
+    model = _risk_agent_model()
+    timeout = settings.RISK_AGENT_TIMEOUT_SECONDS
+    num_ctx = int(settings.OLLAMA_NUM_CTX or 0)
+    max_tokens = int(settings.RISK_AGENT_MAX_TOKENS)
+    options: Dict[str, Any] = {"temperature": 0.1, "num_predict": max_tokens}
+    if num_ctx > 0:
+        options["num_ctx"] = num_ctx
+
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "stream": False,
+        "options": options,
+    }
+    url = f"{resolve_intent_ollama_base_url()}/api/chat"
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(url, json=payload)
+            response.raise_for_status()
+            data = response.json()
+    except httpx.TimeoutException as exc:
+        raise RiskAgentError(
+            f"Risk analysis timed out after {timeout:g}s (model={model}). No result was produced."
+        ) from exc
+    except httpx.HTTPStatusError as exc:
+        raise RiskAgentError(
+            f"Ollama returned HTTP {exc.response.status_code} for model={model}: "
+            f"{exc.response.text[:200]}"
+        ) from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        raise RiskAgentError(f"Risk analysis call failed (model={model}): {exc}") from exc
+
+    prompt_tokens = data.get("prompt_eval_count")
+    done_reason = data.get("done_reason")
+    logger.info(
+        "Risk agent model=%s prompt_tokens=%s reply_tokens=%s num_ctx=%s done_reason=%s",
+        model,
+        prompt_tokens,
+        data.get("eval_count"),
+        num_ctx or "server default",
+        done_reason,
+    )
+    if num_ctx and prompt_tokens and prompt_tokens + max_tokens > num_ctx:
+        logger.warning(
+            "Risk agent prompt (%s) plus reply limit (%s) exceeds num_ctx=%s; raise OLLAMA_NUM_CTX",
+            prompt_tokens,
+            max_tokens,
+            num_ctx,
+        )
+
+    if done_reason == "length":
+        raise RiskAgentError(
+            f"The model reached its {max_tokens}-token reply limit before finishing "
+            f"(model={model}). Raise RISK_AGENT_MAX_TOKENS or use a faster model."
+        )
+    content = ((data.get("message") or {}).get("content") or "").strip()
+    if not content:
+        raise RiskAgentError(f"The model returned an empty reply (model={model}).")
+    return content
 
 
 async def run_risk_identification(
@@ -65,24 +137,7 @@ async def run_risk_identification(
         "Only include true new risks. Empty candidates array is allowed."
     )
 
-    client = AsyncOpenAI(base_url=_ollama_base(), api_key="ollama")
-    model = _risk_agent_model()
-    try:
-        resp = await client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            temperature=0.1,
-            timeout=settings.RISK_AGENT_TIMEOUT_SECONDS,
-        )
-        raw = (resp.choices[0].message.content or "").strip()
-    except Exception as exc:
-        logger.warning("Risk agent LLM call failed: %s", exc)
-        return RiskCandidateSet(candidates=[])
-
-    return parse_candidate_set(raw)
+    return parse_candidate_set(await _chat(system, user))
 
 
 def _format_claims(chunks: List[Dict[str, Any]]) -> str:
@@ -98,7 +153,8 @@ def _format_claims(chunks: List[Dict[str, Any]]) -> str:
 
 
 def parse_candidate_set(raw: str) -> RiskCandidateSet:
-    text = (raw or "").strip()
+    """Parse the model reply; an unusable reply raises instead of reading as 'no risks'."""
+    text = strip_reasoning_traces(raw or "")
     m = _JSON_FENCE.search(text)
     if m:
         text = m.group(1).strip()
@@ -111,14 +167,15 @@ def parse_candidate_set(raw: str) -> RiskCandidateSet:
         if start >= 0 and end > start:
             try:
                 data = json.loads(text[start : end + 1])
-            except json.JSONDecodeError:
-                logger.warning("Risk agent returned non-JSON")
-                return RiskCandidateSet(candidates=[])
+            except json.JSONDecodeError as exc:
+                raise RiskAgentError("The model's reply was not valid JSON.") from exc
         else:
-            return RiskCandidateSet(candidates=[])
+            raise RiskAgentError("The model's reply contained no JSON.")
 
     if isinstance(data, list):
         data = {"candidates": data}
+    if not isinstance(data, dict) or not isinstance(data.get("candidates"), list):
+        raise RiskAgentError("The model's reply had no 'candidates' list.")
     try:
         return RiskCandidateSet.model_validate(data)
     except Exception:

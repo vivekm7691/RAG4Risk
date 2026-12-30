@@ -9,6 +9,7 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 
+from app.agents.risk_agent import RiskAgentError
 from app.config import settings
 from app.models.risk_agent import (
     AnalyzeRequest,
@@ -41,6 +42,9 @@ async def analyze_status_report(body: AnalyzeRequest) -> AnalyzeResponse:
             project_name=body.project_name.strip(),
             document_id=body.document_id.strip(),
         )
+    except RiskAgentError as exc:
+        logger.warning("analyze failed: %s", exc)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("analyze failed")
         raise HTTPException(status_code=500, detail=str(exc)) from exc

@@ -121,6 +121,7 @@ class Settings(BaseSettings):
     RISK_AGENT_ENABLED: bool = False
     RISK_AGENT_MODEL: str = ""  # empty → INTENT_LLM_MODEL then OLLAMA_MODEL
     RISK_AGENT_TIMEOUT_SECONDS: float = 300.0
+    RISK_AGENT_MAX_TOKENS: int = 4096  # reply cap incl. reasoning; context uses OLLAMA_NUM_CTX
     RISK_DUPLICATE_THRESHOLD: float = 0.85
     RISK_CANDIDATE_DB_PATH: str = "data/risk_candidates.db"
     AGENT_MEMORY_ENABLED: bool = False
