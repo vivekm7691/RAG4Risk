@@ -46,13 +46,14 @@ def test_extract_reporting_period_missing():
 def test_milestone_colors_are_read_and_legend_is_skipped(tmp_path):
     from pptx import Presentation
     from pptx.dml.color import RGBColor
+    from pptx.enum.dml import MSO_THEME_COLOR
     from pptx.util import Inches
 
     from app.services.powerpoint_parser import PowerPointParser
 
     prs = Presentation()
     slide = prs.slides.add_slide(prs.slide_layouts[6])
-    fills = [None, "0070C0", "FFC000", "FF0000", "00B050", "A7A9AC", None]
+    fills = [None, "0070C0", "FFC000", "FF0000", "00B050", "A7A9AC", None, "FFFFFF", None, None]
     table = slide.shapes.add_table(
         len(fills), 4, Inches(1), Inches(1), Inches(6), Inches(3)
     ).table
@@ -65,6 +66,11 @@ def test_milestone_colors_are_read_and_legend_is_skipped(tmp_path):
             fill = table.cell(row, 3).fill
             fill.solid()
             fill.fore_color.rgb = RGBColor.from_string(color)
+    for row, brightness in ((8, -0.35), (9, 0)):  # theme white: darkened to grey, then plain
+        fill = table.cell(row, 3).fill
+        fill.solid()
+        fill.fore_color.theme_color = MSO_THEME_COLOR.BACKGROUND_1
+        fill.fore_color.brightness = brightness
     legend = slide.shapes.add_textbox(Inches(1), Inches(6), Inches(6), Inches(1))
     legend.text_frame.text = "Red: Go-Live Threatened.\nYellow: Delayed\nBlue: Complete"
     path = tmp_path / "deck.pptx"
@@ -72,8 +78,10 @@ def test_milestone_colors_are_read_and_legend_is_skipped(tmp_path):
 
     rows = PowerPointParser().parse(str(path), DocumentType.STATUS_REPORT)["rows"]
 
-    assert len(rows) == 6  # table rows only, no legend
-    assert [r["metadata"].get("Color") for r in rows] == ["Blue", "Yellow", "Red", "Green", None, None]
+    assert len(rows) == 9  # table rows only, no legend
+    assert [r["metadata"].get("Color") for r in rows] == [
+        "Blue", "Yellow", "Red", "Green", "Grey", None, None, "Grey", None,
+    ]
     assert rows[1]["text"] == "#: 2, Milestones: Sample milestone 2, Target: 08/14, Color: Yellow"
 
 

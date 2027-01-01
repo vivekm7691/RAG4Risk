@@ -167,6 +167,15 @@ def milestone_completed(chunk: Dict[str, Any]) -> bool:
     return bool(re.search(r"\d", str(meta.get("Actual") or ""))) or meta.get("Color") == "Blue"
 
 
+def milestone_not_started(chunk: Dict[str, Any]) -> bool:
+    """True for a Grey milestone: planned, and the work leading to it hasn't started."""
+    return (
+        bool(milestone_name(chunk))
+        and (chunk.get("metadata") or {}).get("Color") == "Grey"
+        and not milestone_completed(chunk)
+    )
+
+
 def _letters(index: int) -> str:
     """0 -> A, 25 -> Z, 26 -> AA. Letters, so labels can't be read as milestone numbers."""
     out = ""
@@ -188,7 +197,11 @@ def _format_claims(chunks: List[Dict[str, Any]]) -> Tuple[str, Dict[str, str]]:
         slide = meta.get("slide_number")
         btype = meta.get("block_type")
         text = (ch.get("text") or "").strip()
-        state = " state=COMPLETED" if milestone_completed(ch) else ""
+        state = ""
+        if milestone_completed(ch):
+            state = " state=COMPLETED"
+        elif milestone_not_started(ch):
+            state = " state=NOT_STARTED"
         lines.append(f"- chunk_id={short} slide={slide} block_type={btype}{state}\n  {text}")
     return ("\n".join(lines) if lines else "(no claims)"), ids
 

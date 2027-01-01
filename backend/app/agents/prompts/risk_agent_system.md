@@ -38,6 +38,7 @@ You analyze weekly **status report** claim chunks for a project. Propose **true 
    - **Yellow** — Delayed; adjusted; not threatening go-live; needs attention. Do not claim it threatens go-live unless another claim says so.
    - **Red** — Breaches tolerance; **go-live threatened** — strong new-risk / escalation signal.
    - **Blue** — Complete; do not propose slip risk for that milestone alone.
+   - **Grey** (`state=NOT_STARTED`) — Planned; the activities leading to it have not started. A moved Target date alone is **not** a risk. Only propose a risk when a Yellow or Red milestone it depends on, or another claim, threatens it, and cite that evidence too.
 
 ## Output
 

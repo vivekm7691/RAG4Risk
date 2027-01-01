@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.agents.risk_agent import (
     milestone_completed,
     milestone_name,
+    milestone_not_started,
     run_risk_identification,
 )
 from app.config import settings
@@ -45,6 +46,12 @@ _IN_DECK_ISSUE_SECTION = re.compile(
     re.IGNORECASE,
 )
 _GO_LIVE = re.compile(r"\bgo[\s-]?live\b", re.IGNORECASE)
+# "Issue #2" or "CR#1" in a milestone's Comments is not milestone 2 or 1
+_NOT_A_MILESTONE_REF = re.compile(
+    r"\b(?:issue|risk|decision|action|item|escalation|cr|change\s+request)s?\s*#\s*\d+", re.IGNORECASE
+)
+# Too common in milestone names to identify one
+_MILESTONE_FILLER = {"complete", "completed", "and", "for", "of", "the", "to", "with"}
 _embedding: Any = None  # EmbeddingService, lazy — avoids model load on import
 _store = RiskCandidateStore()
 
@@ -286,6 +293,34 @@ async def _list_risks_addressing(node_id: str, project_name: str) -> List[str]:
     return out
 
 
+def _names_milestone(description: str, name: str) -> bool:
+    """True when the description contains most of the milestone name's words."""
+
+    def words(text: str) -> set:
+        return set(re.findall(r"[a-z0-9]+", text.lower())) - _MILESTONE_FILLER
+
+    wanted = words(name)
+    return bool(wanted) and len(wanted & words(description)) / len(wanted) >= 0.6
+
+
+def _has_live_dependency(chunk: Dict[str, Any], chunks: List[Dict[str, Any]]) -> bool:
+    """
+    True when the milestone's Comments point to an open Yellow or Red milestone.
+
+    Direct dependencies only: following the chain would link most planned milestones
+    to the same delay and flag it once per milestone.
+    """
+    comments = _NOT_A_MILESTONE_REF.sub("", str((chunk.get("metadata") or {}).get("Comments") or ""))
+    wanted = set(re.findall(r"#\s*(\d+)", comments))
+    return any(
+        str((c.get("metadata") or {}).get("#") or "").strip() in wanted
+        and (c.get("metadata") or {}).get("Color") in ("Yellow", "Red")
+        and not milestone_completed(c)
+        for c in chunks
+        if milestone_name(c)
+    )
+
+
 def _blocked_by_evidence(
     draft: RiskCandidateDraft, chunks: List[Dict[str, Any]]
 ) -> Optional[str]:
@@ -293,17 +328,28 @@ def _blocked_by_evidence(
     Reason to suppress a candidate based on the claims it cites, else None.
 
     Blocks candidates that cite an issue/risk already listed on the deck, or whose
-    only evidence is completed milestones. The go-live row is the thing at risk, not
-    evidence of a risk, so it doesn't rescue a candidate about a completed milestone.
+    only evidence is completed or not-started milestones. The go-live row is the thing
+    at risk, so it doesn't rescue a candidate that has no other live evidence. A
+    not-started milestone that depends directly on a Yellow or Red one is live evidence.
+
+    The model sometimes cites the wrong row, so the milestone check applies only when
+    the description names a cited milestone. Otherwise the candidate stays for review.
     """
     by_id = {(c.get("metadata") or {}).get("chunk_id"): c for c in chunks}
     cited = [(cid, by_id[cid]) for cid in draft.source_chunk_ids if cid in by_id]
     for cid, chunk in cited:
         if is_in_deck_issue_section((chunk.get("metadata") or {}).get("section")):
             return f"status-report:{cid}"
-    evidence = [(cid, c) for cid, c in cited if not _GO_LIVE.search(milestone_name(c) or "")]
-    if evidence and all(milestone_completed(c) for _, c in evidence):
-        return f"completed-milestone:{evidence[0][0]}"
+    evidence = [(cid, c) for cid, c in cited if not _GO_LIVE.search(milestone_name(c) or "")] or cited
+    if not all(
+        milestone_completed(c) or (milestone_not_started(c) and not _has_live_dependency(c, chunks))
+        for _, c in evidence
+    ):
+        return None
+    for cid, chunk in evidence:
+        if _names_milestone(draft.description, milestone_name(chunk) or ""):
+            state = "completed" if milestone_completed(chunk) else "not-started"
+            return f"{state}-milestone:{cid}"
     return None
 
 

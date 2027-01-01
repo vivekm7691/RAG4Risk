@@ -97,20 +97,30 @@ def test_in_deck_issue_section_helpers():
     )
 
 
+_SPEC = "Sample spec delivery delay threatens go-live"
+_UAT = "UAT Complete delay threatens go-live"
+
+
 @pytest.mark.parametrize(
-    "cited, expected",
+    "description, cited, expected",
     [
-        (["done"], "completed-milestone:done"),
-        (["done", "golive"], "completed-milestone:done"),
-        (["done", "open"], None),  # past slip with an effect on an open milestone
-        (["open"], None),
-        (["golive"], None),
-        (["open", "issue"], "status-report:issue"),
-        (["unknown"], None),
-        ([], None),
+        (_SPEC, ["done"], "completed-milestone:done"),
+        (_SPEC, ["done", "golive"], "completed-milestone:done"),
+        (_SPEC, ["done", "open"], None),  # past slip with an effect on an open milestone
+        (_UAT, ["done"], None),  # wrong citation: stays for review
+        (_UAT, ["planned"], "not-started-milestone:planned"),
+        (_UAT, ["planned", "golive"], "not-started-milestone:planned"),
+        (_UAT, ["planned", "open"], None),  # a live milestone supports it
+        (_UAT, ["planned", "bullet"], None),
+        ("Training delay", ["planned"], None),  # wrong citation: stays for review
+        ("Sample environment delay", ["open"], None),
+        ("Go-Live is threatened", ["golive"], "not-started-milestone:golive"),
+        ("Sample environment delay", ["open", "issue"], "status-report:issue"),
+        (_SPEC, ["unknown"], None),
+        (_SPEC, [], None),
     ],
 )
-def test_candidate_blocked_by_its_evidence(cited, expected):
+def test_candidate_blocked_by_its_evidence(description, cited, expected):
     from app.services.risk_candidate_service import _blocked_by_evidence
 
     def row(cid, name, **extra):
@@ -120,11 +130,46 @@ def test_candidate_blocked_by_its_evidence(cited, expected):
     chunks = [
         row("done", "Sample spec delivered", Actual="06/06"),
         row("open", "Sample environment ready", Color="Yellow"),
-        row("golive", "Go-Live"),
+        row("planned", "UAT Complete", Color="Grey"),
+        row("golive", "Go-Live", Color="Grey"),
+        {"text": "Testers not assigned", "metadata": {"chunk_id": "bullet", "section": "Next Steps"}},
         {"text": "Issue: sample slip", "metadata": {"chunk_id": "issue", "section": "Issues, Risks"}},
     ]
-    draft = RiskCandidateDraft(description="Synthetic risk", source_chunk_ids=cited)
+    draft = RiskCandidateDraft(description=description, source_chunk_ids=cited)
     assert _blocked_by_evidence(draft, chunks) == expected
+
+
+@pytest.mark.parametrize(
+    "comments, blocked",
+    [
+        ("#1", False),  # open yellow
+        ("#4, #2", False),  # one live dependency is enough; 2 is red
+        ("depends on #1", False),
+        ("#3", True),  # yellow but already completed
+        ("#4", True),  # grey, which itself depends on yellow #1: chains don't count
+        ("Issue #1", True),
+        ("CR#1", True),
+        ("Issue #4, #1", False),
+        ("#99", True),
+        (None, True),
+    ],
+)
+def test_not_started_milestone_stays_when_it_depends_on_a_live_one(comments, blocked):
+    from app.services.risk_candidate_service import _blocked_by_evidence
+
+    def row(number, name, color, **extra):
+        meta = {"chunk_id": f"m{number}", "section": "Milestones", "block_type": "table_row"}
+        return {"text": name, "metadata": {**meta, "#": str(number), "Milestones": name, "Color": color, **extra}}
+
+    chunks = [
+        row(1, "Sample infra ready", "Yellow"),
+        row(2, "Sample access granted", "Red"),
+        row(3, "Sample spec signed", "Yellow", Actual="07/01"),
+        row(4, "Sample integration done", "Grey", Comments="#1"),
+        row(5, "UAT Complete", "Grey", **({"Comments": comments} if comments else {})),
+    ]
+    draft = RiskCandidateDraft(description=_UAT, source_chunk_ids=["m5"])
+    assert _blocked_by_evidence(draft, chunks) == ("not-started-milestone:m5" if blocked else None)
 
 
 @pytest.mark.asyncio

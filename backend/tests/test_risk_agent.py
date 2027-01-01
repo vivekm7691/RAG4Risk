@@ -150,12 +150,15 @@ def test_claim_labels_have_no_digits_and_mark_completed_milestones():
     rows[0]["metadata"]["Actual"] = "06/06"
     rows[1]["metadata"]["Actual"] = "-"
     rows[2]["metadata"]["Color"] = "Blue"
+    rows[3]["metadata"]["Color"] = "Grey"
+    rows[4]["metadata"].update(Color="Grey", Actual="07/01")  # done, colour not updated
 
     text, ids = risk_agent._format_claims(rows)
 
     assert list(ids)[:2] == ["src-A", "src-B"] and list(ids)[25:28] == ["src-Z", "src-AA", "src-AB"]
     assert not any(ch.isdigit() for label in ids for ch in label)
-    assert text.count("state=COMPLETED") == 2
+    assert text.count("state=COMPLETED") == 3
+    assert text.count("state=NOT_STARTED") == 1
     assert "chunk_id=src-A slide=None block_type=table_row state=COMPLETED" in text
 
 

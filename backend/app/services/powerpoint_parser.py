@@ -9,7 +9,7 @@ import colorsys
 import re
 
 from pptx import Presentation
-from pptx.enum.dml import MSO_COLOR_TYPE, MSO_FILL
+from pptx.enum.dml import MSO_COLOR_TYPE, MSO_FILL, MSO_THEME_COLOR
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 
 from app.models.document import DocumentType as DocType
@@ -438,14 +438,24 @@ def _inches(emu: Optional[int]) -> float:
 
 
 def _fill_color_name(cell) -> Optional[str]:
-    """Red/Yellow/Green/Blue for an explicit cell fill; None for grey, white or theme fills"""
+    """Red/Yellow/Green/Blue/Grey for a cell fill; None for white, black or other theme fills"""
     fill = cell.fill
-    if fill.type != MSO_FILL.SOLID or fill.fore_color.type != MSO_COLOR_TYPE.RGB:
+    if fill.type != MSO_FILL.SOLID:
         return None
-    red, green, blue = (channel / 255 for channel in fill.fore_color.rgb)
-    hue, saturation, value = colorsys.rgb_to_hsv(red, green, blue)
-    if saturation < 0.25 or value < 0.2:
+    color = fill.fore_color
+    if color.type == MSO_COLOR_TYPE.SCHEME:
+        # PowerPoint's grey swatches are usually the white background, darkened
+        if color.theme_color != MSO_THEME_COLOR.BACKGROUND_1:
+            return None
+        hue, saturation, value = 0.0, 0.0, 1 + min(color.brightness, 0)
+    elif color.type == MSO_COLOR_TYPE.RGB:
+        hue, saturation, value = colorsys.rgb_to_hsv(*(channel / 255 for channel in color.rgb))
+    else:
         return None
+    if value < 0.2:
+        return None
+    if saturation < 0.25:
+        return "Grey" if 0.3 <= value <= 0.9 else None
     degrees = hue * 360
     if degrees < 20 or degrees >= 340:
         return "Red"
