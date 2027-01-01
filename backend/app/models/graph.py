@@ -606,6 +606,11 @@ def graph_id_risk_row(document_id: str, row_number: int) -> str:
     return f"risk:{document_id}:row:{row_number}"
 
 
+def graph_id_risk_candidate(candidate_id: str) -> str:
+    """Agent-approved risk (Phase 6.2); outside document subgraph lifecycle."""
+    return f"risk:candidate:{candidate_id}"
+
+
 def graph_id_issue_row(document_id: str, row_number: int) -> str:
     return f"issue:{document_id}:row:{row_number}"
 

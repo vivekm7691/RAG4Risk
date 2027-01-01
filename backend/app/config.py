@@ -117,6 +117,16 @@ class Settings(BaseSettings):
     # When true, never add structure-only graph extras to the budget
     GRAPH_RRF_DROP_STRUCTURAL_ONLY: bool = False
 
+    # Phase 6.2: weekly status risk agent (identify / impact-scan)
+    RISK_AGENT_ENABLED: bool = False
+    RISK_AGENT_MODEL: str = ""  # empty → INTENT_LLM_MODEL then OLLAMA_MODEL
+    RISK_AGENT_TIMEOUT_SECONDS: float = 300.0
+    RISK_AGENT_MAX_TOKENS: int = 4096  # reply cap incl. reasoning; context uses OLLAMA_NUM_CTX
+    RISK_DUPLICATE_THRESHOLD: float = 0.85
+    RISK_CANDIDATE_DB_PATH: str = "data/risk_candidates.db"
+    AGENT_MEMORY_ENABLED: bool = False
+    MEMORY_SESSION_STRATEGY: str = "project"  # project → session_id risk-agent:{project}
+
     class Config:
         env_file = ".env"
         case_sensitive = False

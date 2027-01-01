@@ -23,6 +23,9 @@ sentence-transformers>=2.2.2
 qdrant-client>=1.16.0  # Updated for better async support and bug fixes
 neo4j>=5.14.0  # Async Neo4j driver for knowledge graph (Phase 1)
 
+# Phase 6.2: optional agent memory (install separately when AGENT_MEMORY_ENABLED=true):
+# neo4j-agent-memory[litellm,sentence-transformers]==0.6.0
+
 # LangChain (optional, for RAG orchestration)
 langchain-core>=0.1.0
 langchain>=0.1.0

@@ -21,6 +21,9 @@ export function Layout() {
           <NavLink to="/projects" className={({ isActive }) => (isActive ? 'active' : '')}>
             Projects
           </NavLink>
+          <NavLink to="/risks" className={({ isActive }) => (isActive ? 'active' : '')}>
+            Risk Review
+          </NavLink>
         </nav>
       </header>
       <main className="app-main">
