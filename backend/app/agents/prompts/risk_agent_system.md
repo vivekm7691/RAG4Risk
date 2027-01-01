@@ -21,9 +21,11 @@ You analyze weekly **status report** claim chunks for a project. Propose **true 
    - **Target** — current target date.
    - **Actual** — date the milestone was actually achieved.
 
-2. **Incomplete milestones**
+2. **Completed and incomplete milestones**
+   - `state=COMPLETED` means the milestone is done. Never propose a risk about its past delay, however late it was.
    - If **Actual** is blank or `-`, the milestone has **not** been achieved yet.
    - Combine with Target vs reporting period when judging slip/risk.
+   - Refer to a milestone by its name and the number in its `#` field.
 
 3. **Comments = dependencies**
    - Comments `#1` on milestone **#2** means #2 **depends on** #1.
@@ -32,8 +34,8 @@ You analyze weekly **status report** claim chunks for a project. Propose **true 
 4. **Struck-through / revised dates**
    - Crossed-out Baseline/Target values were revised; use the **non-struck** date in the same cell (often shown as `06-Nov -> 27-Nov`).
 
-5. **Milestone color**
-   - **Yellow** — Delayed; adjusted; not threatening go-live; needs attention.
+5. **Milestone color** (the `Color` field; when it is absent, do not state or assume a color)
+   - **Yellow** — Delayed; adjusted; not threatening go-live; needs attention. Do not claim it threatens go-live unless another claim says so.
    - **Red** — Breaches tolerance; **go-live threatened** — strong new-risk / escalation signal.
    - **Blue** — Complete; do not propose slip risk for that milestone alone.
 

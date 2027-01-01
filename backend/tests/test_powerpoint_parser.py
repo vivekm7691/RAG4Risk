@@ -43,6 +43,40 @@ def test_extract_reporting_period_missing():
     assert extract_reporting_period(rows) is None
 
 
+def test_milestone_colors_are_read_and_legend_is_skipped(tmp_path):
+    from pptx import Presentation
+    from pptx.dml.color import RGBColor
+    from pptx.util import Inches
+
+    from app.services.powerpoint_parser import PowerPointParser
+
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    fills = [None, "0070C0", "FFC000", "FF0000", "00B050", "A7A9AC", None]
+    table = slide.shapes.add_table(
+        len(fills), 4, Inches(1), Inches(1), Inches(6), Inches(3)
+    ).table
+    for col, name in enumerate(["#", "Milestones", "Target", ""]):
+        table.cell(0, col).text = name
+    for row, color in enumerate(fills[1:], start=1):
+        for col, value in enumerate([str(row), f"Sample milestone {row}", "08/14"]):
+            table.cell(row, col).text = value
+        if color:
+            fill = table.cell(row, 3).fill
+            fill.solid()
+            fill.fore_color.rgb = RGBColor.from_string(color)
+    legend = slide.shapes.add_textbox(Inches(1), Inches(6), Inches(6), Inches(1))
+    legend.text_frame.text = "Red: Go-Live Threatened.\nYellow: Delayed\nBlue: Complete"
+    path = tmp_path / "deck.pptx"
+    prs.save(path)
+
+    rows = PowerPointParser().parse(str(path), DocumentType.STATUS_REPORT)["rows"]
+
+    assert len(rows) == 6  # table rows only, no legend
+    assert [r["metadata"].get("Color") for r in rows] == ["Blue", "Yellow", "Red", "Green", None, None]
+    assert rows[1]["text"] == "#: 2, Milestones: Sample milestone 2, Target: 08/14, Color: Yellow"
+
+
 def test_status_report_document_type_exists():
     assert DocumentType.STATUS_REPORT.value == "status report"
 

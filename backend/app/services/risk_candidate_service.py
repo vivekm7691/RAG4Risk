@@ -7,7 +7,11 @@ import math
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.agents.risk_agent import run_risk_identification
+from app.agents.risk_agent import (
+    milestone_completed,
+    milestone_name,
+    run_risk_identification,
+)
 from app.config import settings
 from app.models.document import DocumentType
 from app.models.graph import (
@@ -40,6 +44,7 @@ _IN_DECK_ISSUE_SECTION = re.compile(
     r"(issues?|risks?|escalations?|mitigation\s+strateg)",
     re.IGNORECASE,
 )
+_GO_LIVE = re.compile(r"\bgo[\s-]?live\b", re.IGNORECASE)
 _embedding: Any = None  # EmbeddingService, lazy — avoids model load on import
 _store = RiskCandidateStore()
 
@@ -140,10 +145,14 @@ async def analyze_document(*, project_name: str, document_id: str) -> AnalyzeRes
                 suppressed += 1
                 continue
 
-        is_dup, dup_id = await _novelty_check(
-            project_name, draft, status_report_chunks=use_chunks
-        )
+        dup_id = _blocked_by_evidence(draft, use_chunks)
+        is_dup = dup_id is not None
+        if not is_dup:
+            is_dup, dup_id = await _novelty_check(
+                project_name, draft, status_report_chunks=use_chunks
+            )
         if is_dup:
+            logger.info("Suppressed risk candidate (%s): %s", dup_id, draft.description[:120])
             suppressed += 1
             _store.insert_pending(
                 project_name=project_name,
@@ -275,6 +284,27 @@ async def _list_risks_addressing(node_id: str, project_name: str) -> List[str]:
     except Exception as exc:
         logger.debug("list_risks_addressing failed: %s", exc)
     return out
+
+
+def _blocked_by_evidence(
+    draft: RiskCandidateDraft, chunks: List[Dict[str, Any]]
+) -> Optional[str]:
+    """
+    Reason to suppress a candidate based on the claims it cites, else None.
+
+    Blocks candidates that cite an issue/risk already listed on the deck, or whose
+    only evidence is completed milestones. The go-live row is the thing at risk, not
+    evidence of a risk, so it doesn't rescue a candidate about a completed milestone.
+    """
+    by_id = {(c.get("metadata") or {}).get("chunk_id"): c for c in chunks}
+    cited = [(cid, by_id[cid]) for cid in draft.source_chunk_ids if cid in by_id]
+    for cid, chunk in cited:
+        if is_in_deck_issue_section((chunk.get("metadata") or {}).get("section")):
+            return f"status-report:{cid}"
+    evidence = [(cid, c) for cid, c in cited if not _GO_LIVE.search(milestone_name(c) or "")]
+    if evidence and all(milestone_completed(c) for _, c in evidence):
+        return f"completed-milestone:{evidence[0][0]}"
+    return None
 
 
 async def _novelty_check(

@@ -5,9 +5,11 @@ candidate risks are embedded at the same granularity as risk register rows.
 """
 
 from typing import List, Dict, Any, Optional
+import colorsys
 import re
 
 from pptx import Presentation
+from pptx.enum.dml import MSO_COLOR_TYPE, MSO_FILL
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 
 from app.models.document import DocumentType as DocType
@@ -18,7 +20,7 @@ EMU_PER_INCH = 914400
 # Hand-built dashboards misalign side-by-side columns by a few hundredths of an inch.
 TOP_BAND_INCHES = 0.25
 
-_LEGEND_LINE = re.compile(r"^\s*(red|yellow|amber|green)\s*:", re.IGNORECASE)
+_LEGEND_LINE = re.compile(r"^\s*(red|yellow|amber|green|blue|gr[ae]y|white)\s*:", re.IGNORECASE)
 _VALUE_LIKE = re.compile(
     r"^\s*(\d{1,2}[/-]\d{1,2}([/-]\d{2,4})?|\d{1,2}-[A-Za-z]{3}|TBD|-|N/?A)\s*$",
     re.IGNORECASE,
@@ -261,7 +263,10 @@ class PowerPointParser:
         section: Optional[str],
     ) -> List[Dict[str, Any]]:
         """Emit one row per table row, or a single row for key/value tables"""
-        grid = self._drop_empty_columns(self._read_grid(shape.table))
+        full_grid = self._read_grid(shape.table)
+        # Read before the text-less colour column is dropped
+        colors = self._row_colors(shape.table, full_grid)
+        grid = self._drop_empty_columns(full_grid)
         if not grid:
             return []
 
@@ -294,6 +299,8 @@ class PowerPointParser:
             }
             if not record:
                 continue
+            if colors[row_number]:
+                record.setdefault("Color", colors[row_number])
 
             metadata = {
                 **base_metadata,
@@ -334,20 +341,39 @@ class PowerPointParser:
 
         return grid
 
-    def _drop_empty_columns(self, grid: List[List[str]]) -> List[List[str]]:
-        """Discard icon/trend columns: a stub header with no data beneath it"""
+    def _icon_columns(self, grid: List[List[str]]) -> List[int]:
+        """Icon/trend/colour columns: a stub header with no text beneath it"""
         if not grid:
-            return grid
+            return []
+        return [
+            index
+            for index in range(len(grid[0]))
+            if len(grid[0][index].strip()) <= 2
+            and not any(row[index].strip() for row in grid[1:])
+        ]
 
-        keep = []
-        for column_index in range(len(grid[0])):
-            header = grid[0][column_index].strip()
-            body = [row[column_index].strip() for row in grid[1:]]
-            if len(header) <= 2 and not any(body):
-                continue
-            keep.append(column_index)
+    def _drop_empty_columns(self, grid: List[List[str]]) -> List[List[str]]:
+        """Discard columns that carry no text"""
+        drop = set(self._icon_columns(grid))
+        return [
+            [cell for index, cell in enumerate(row) if index not in drop]
+            for row in grid
+        ]
 
-        return [[row[index] for index in keep] for row in grid]
+    def _row_colors(self, table, grid: List[List[str]]) -> List[Optional[str]]:
+        """Status colour per table row, taken from the fill of its text-less cell"""
+        columns = self._icon_columns(grid)
+        return [
+            next(
+                (
+                    color
+                    for column_index in columns
+                    if (color := _fill_color_name(table.cell(row_index, column_index)))
+                ),
+                None,
+            )
+            for row_index in range(len(grid))
+        ]
 
     def _is_key_value_table(self, grid: List[List[str]]) -> bool:
         """
@@ -409,6 +435,27 @@ class _Heading:
 def _inches(emu: Optional[int]) -> float:
     """Shape offsets are EMU and are None on shapes inheriting from a layout"""
     return (emu or 0) / EMU_PER_INCH
+
+
+def _fill_color_name(cell) -> Optional[str]:
+    """Red/Yellow/Green/Blue for an explicit cell fill; None for grey, white or theme fills"""
+    fill = cell.fill
+    if fill.type != MSO_FILL.SOLID or fill.fore_color.type != MSO_COLOR_TYPE.RGB:
+        return None
+    red, green, blue = (channel / 255 for channel in fill.fore_color.rgb)
+    hue, saturation, value = colorsys.rgb_to_hsv(red, green, blue)
+    if saturation < 0.25 or value < 0.2:
+        return None
+    degrees = hue * 360
+    if degrees < 20 or degrees >= 340:
+        return "Red"
+    if degrees < 70:
+        return "Yellow"  # includes amber and orange
+    if degrees < 170:
+        return "Green"
+    if degrees < 260:
+        return "Blue"
+    return None
 
 
 def _normalize_cell(text: str) -> str:

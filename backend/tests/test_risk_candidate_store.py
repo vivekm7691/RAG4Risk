@@ -97,6 +97,36 @@ def test_in_deck_issue_section_helpers():
     )
 
 
+@pytest.mark.parametrize(
+    "cited, expected",
+    [
+        (["done"], "completed-milestone:done"),
+        (["done", "golive"], "completed-milestone:done"),
+        (["done", "open"], None),  # past slip with an effect on an open milestone
+        (["open"], None),
+        (["golive"], None),
+        (["open", "issue"], "status-report:issue"),
+        (["unknown"], None),
+        ([], None),
+    ],
+)
+def test_candidate_blocked_by_its_evidence(cited, expected):
+    from app.services.risk_candidate_service import _blocked_by_evidence
+
+    def row(cid, name, **extra):
+        meta = {"chunk_id": cid, "section": "Milestones", "block_type": "table_row", "Milestones": name}
+        return {"text": name, "metadata": {**meta, **extra}}
+
+    chunks = [
+        row("done", "Sample spec delivered", Actual="06/06"),
+        row("open", "Sample environment ready", Color="Yellow"),
+        row("golive", "Go-Live"),
+        {"text": "Issue: sample slip", "metadata": {"chunk_id": "issue", "section": "Issues, Risks"}},
+    ]
+    draft = RiskCandidateDraft(description="Synthetic risk", source_chunk_ids=cited)
+    assert _blocked_by_evidence(draft, chunks) == expected
+
+
 @pytest.mark.asyncio
 async def test_same_document_duplicate_lexical():
     from app.models.risk_agent import RiskCandidateDraft

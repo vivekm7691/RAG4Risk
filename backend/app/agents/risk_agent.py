@@ -6,7 +6,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -25,6 +25,8 @@ class RiskAgentError(RuntimeError):
 
 _PROMPT_PATH = Path(__file__).resolve().parent / "prompts" / "risk_agent_system.md"
 _JSON_FENCE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+_SCOPE_SEED = re.compile(r"^SCOPE_SEED id=(.+)$", re.MULTILINE)
+_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 
 
 def load_system_prompt() -> str:
@@ -123,7 +125,8 @@ async def run_risk_identification(
     Single analyze pass: system prompt + claims + pre-fetched tool context → structured candidates.
     """
     system = load_system_prompt()
-    claims_block = _format_claims(claim_chunks)
+    claims_block, chunk_ids = _format_claims(claim_chunks)
+    tool_context, node_ids = _shorten_scope_ids(tool_context)
     user = (
         f"Project: {project_name}\n"
         f"Reporting period: {reporting_period or 'unknown'}\n\n"
@@ -132,24 +135,103 @@ async def run_risk_identification(
         "Return JSON of the form:\n"
         '{"candidates":[{"description":"...","severity":"medium","category":null,'
         '"owner":null,"mitigation":null,"rationale":"...","confidence":0.0,'
-        '"discovery_source":"impact_scan","source_slide":1,"source_chunk_ids":["..."],'
+        '"discovery_source":"impact_scan","source_slide":1,"source_chunk_ids":["src-A"],'
         '"impacts":[{"node_id":null,"node_type":"Milestone","label":"...","edge_hint":"ADDRESSES"}]}]}\n'
+        "source_chunk_ids are the chunk_id values of the supporting claims. "
+        "Use them only there, never in the description or rationale. "
+        "A milestone's number is the value of its # field.\n"
+        "An impact's node_id is a SCOPE_SEED id such as node-A, or null when none fits.\n"
         "Only include true new risks. Empty candidates array is allowed."
     )
 
-    return parse_candidate_set(await _chat(system, user))
+    result = parse_candidate_set(await _chat(system, user))
+    return _restore_ids(result, chunk_ids, node_ids)
 
 
-def _format_claims(chunks: List[Dict[str, Any]]) -> str:
+def milestone_name(chunk: Dict[str, Any]) -> Optional[str]:
+    """Milestone name when the chunk is a row of the milestones table."""
+    meta = chunk.get("metadata") or {}
+    if meta.get("block_type") != "table_row":
+        return None
+    return next(
+        (str(v) for k, v in meta.items() if str(k).strip().lower() in ("milestone", "milestones") and v),
+        None,
+    )
+
+
+def milestone_completed(chunk: Dict[str, Any]) -> bool:
+    """True for a milestone row with an Actual date, or marked Blue (complete)."""
+    if not milestone_name(chunk):
+        return False
+    meta = chunk.get("metadata") or {}
+    return bool(re.search(r"\d", str(meta.get("Actual") or ""))) or meta.get("Color") == "Blue"
+
+
+def _letters(index: int) -> str:
+    """0 -> A, 25 -> Z, 26 -> AA. Letters, so labels can't be read as milestone numbers."""
+    out = ""
+    index += 1
+    while index:
+        index, rem = divmod(index - 1, 26)
+        out = chr(65 + rem) + out
+    return out
+
+
+def _format_claims(chunks: List[Dict[str, Any]]) -> Tuple[str, Dict[str, str]]:
+    """Claims for the prompt, plus the short label (src-A, src-B, ...) -> real chunk ID map."""
     lines: List[str] = []
+    ids: Dict[str, str] = {}
     for i, ch in enumerate(chunks):
         meta = ch.get("metadata") or {}
-        cid = meta.get("chunk_id") or ch.get("chunk_id") or f"idx-{i}"
+        short = f"src-{_letters(i)}"
+        ids[short] = str(meta.get("chunk_id") or ch.get("chunk_id") or f"idx-{i}")
         slide = meta.get("slide_number")
         btype = meta.get("block_type")
         text = (ch.get("text") or "").strip()
-        lines.append(f"- chunk_id={cid} slide={slide} block_type={btype}\n  {text}")
-    return "\n".join(lines) if lines else "(no claims)"
+        state = " state=COMPLETED" if milestone_completed(ch) else ""
+        lines.append(f"- chunk_id={short} slide={slide} block_type={btype}{state}\n  {text}")
+    return ("\n".join(lines) if lines else "(no claims)"), ids
+
+
+def _shorten_scope_ids(tool_context: str) -> Tuple[str, Dict[str, str]]:
+    """Replace SCOPE_SEED node IDs with node-A, node-B, ... and keep the readable part as a name."""
+    ids: Dict[str, str] = {}
+
+    def _swap(match: re.Match[str]) -> str:
+        node_id = match.group(1).strip()
+        short = f"node-{_letters(len(ids))}"
+        ids[short] = node_id
+        name = ":".join(p for p in node_id.split(":") if p and not _UUID.fullmatch(p))
+        return f"SCOPE_SEED id={short} name={name}"
+
+    return _SCOPE_SEED.sub(_swap, tool_context or ""), ids
+
+
+def _restore_ids(
+    result: RiskCandidateSet,
+    chunk_ids: Dict[str, str],
+    node_ids: Dict[str, str],
+) -> RiskCandidateSet:
+    """Swap the prompt's short labels back to real IDs; drop labels the prompt never had."""
+    unknown: List[str] = []
+    for draft in result.candidates:
+        restored: List[str] = []
+        for label in draft.source_chunk_ids:
+            real = chunk_ids.get(label.strip())
+            if real is None:
+                unknown.append(label)
+            elif real not in restored:
+                restored.append(real)
+        draft.source_chunk_ids = restored
+        for impact in draft.impacts:
+            if impact.node_id:
+                real = node_ids.get(impact.node_id.strip())
+                if real is None:
+                    unknown.append(impact.node_id)
+                impact.node_id = real
+    if unknown:
+        logger.warning("Risk agent reply used %d unknown ID(s): %s", len(unknown), unknown[:10])
+    return result
 
 
 def parse_candidate_set(raw: str) -> RiskCandidateSet:
